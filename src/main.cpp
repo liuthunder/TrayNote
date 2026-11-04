@@ -161,7 +161,7 @@ bool ShouldSuppressDuplicateOpen() {
     return false;
 }
 
-// 把字符串转成小写，用于做不区分大小写的路径比较。
+// 把字符串转成小写，用于做不区分大小写的比较。
 std::wstring ToLowerInvariant(std::wstring text) {
     if (!text.empty()) {
         CharLowerBuffW(text.data(), static_cast<DWORD>(text.size()));
@@ -169,44 +169,26 @@ std::wstring ToLowerInvariant(std::wstring text) {
     return text;
 }
 
-// 去掉路径里多余的部分，统一成标准形式，方便后续比较。
-std::wstring NormalizePath(const std::wstring& path) {
-    if (path.empty()) {
-        return {};
-    }
-
-    wchar_t buffer[MAX_PATH * 2]{};
-    const DWORD length = GetFullPathNameW(path.c_str(), static_cast<DWORD>(std::size(buffer)), buffer, nullptr);
-    if (length == 0 || length >= std::size(buffer)) {
-        return ToLowerInvariant(path);
-    }
-
-    std::wstring normalized = buffer;
-    // 去掉末尾多余的反斜杠（根目录如 "D:\" 除外）。
-    while (normalized.size() > 3 && (normalized.back() == L'\\' || normalized.back() == L'/')) {
-        normalized.pop_back();
-    }
-    return ToLowerInvariant(normalized);
-}
-
 struct WindowSearchContext {
-    const std::wstring* targetFileName = nullptr;  // 目标文件名（小写），用于标题匹配
+    const std::wstring* targetFileName = nullptr;  // 目标文件名，用于标题匹配
     bool found = false;
 };
 
 // 判断记事本窗口标题是否指向目标文件。
 // 标题形如 "记事本.txt - Notepad"，未保存时可能带 "*" 前缀，多标签时当前标签的文件名出现在标题里。
 bool WindowTitleMatchesFile(const std::wstring& windowTitle, const std::wstring& targetFileName) {
+    // 两边都转小写再比，保证文件名含英文时也不受大小写影响。
     const std::wstring loweredTitle = ToLowerInvariant(windowTitle);
-    if (loweredTitle.find(targetFileName) == std::wstring::npos) {
+    const std::wstring loweredTarget = ToLowerInvariant(targetFileName);
+    if (loweredTarget.empty() || loweredTitle.find(loweredTarget) == std::wstring::npos) {
         return false;
     }
 
     // 标题里出现目标文件名还不够，必须确认它是标题里的独立片段，
     // 避免 "备份记事本.txt" 这类名字误判成目标文件。
-    std::size_t position = loweredTitle.find(targetFileName);
+    std::size_t position = loweredTitle.find(loweredTarget);
     while (position != std::wstring::npos) {
-        const std::size_t afterIndex = position + targetFileName.size();
+        const std::size_t afterIndex = position + loweredTarget.size();
         const bool leftBoundaryOk = position == 0
             || loweredTitle[position - 1] == L' '
             || loweredTitle[position - 1] == L'\\'
@@ -222,7 +204,7 @@ bool WindowTitleMatchesFile(const std::wstring& windowTitle, const std::wstring&
             return true;
         }
 
-        position = loweredTitle.find(targetFileName, position + 1);
+        position = loweredTitle.find(loweredTarget, position + 1);
     }
 
     return false;
@@ -261,16 +243,12 @@ BOOL CALLBACK WindowSearchCallback(HWND windowHandle, LPARAM parameter) {
 
 // 判断笔记文件是否已经由某个记事本窗口打开。
 bool IsNoteFileAlreadyOpen() {
-    const std::wstring normalizedTarget = NormalizePath(kNoteFilePath);
-    if (normalizedTarget.empty()) {
-        return false;
-    }
-
-    // 取目标文件名（小写）用于标题匹配。
-    const std::size_t separatorIndex = normalizedTarget.find_last_of(L"\\/");
+    // 从完整路径里取出文件名，标题匹配只认文件名。
+    const std::wstring targetPath = kNoteFilePath;
+    const std::size_t separatorIndex = targetPath.find_last_of(L"\\/");
     const std::wstring fileName = separatorIndex == std::wstring::npos
-        ? normalizedTarget
-        : normalizedTarget.substr(separatorIndex + 1);
+        ? targetPath
+        : targetPath.substr(separatorIndex + 1);
     if (fileName.empty()) {
         return false;
     }
