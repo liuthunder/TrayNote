@@ -2,3 +2,14 @@ build/
 .vs/
 *.user
 *.suo
+
+# 本地代理工作记忆目录
+.workbuddy/
+
+# CMake 生成物（就地构建时产生）
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CMakeConfigureLog.yaml
+ZERO_CHECK.vcxproj*
+ALL_BUILD.vcxproj*
