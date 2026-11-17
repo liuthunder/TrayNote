@@ -3,7 +3,9 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <gdiplus.h>
 
+#include <algorithm>
 #include <string>
 
 namespace {
@@ -38,6 +40,7 @@ constexpr UINT kMenuOpenCommand = 2002;
 constexpr int kDesignIconSize = 16;
 
 UINT gTaskbarCreatedMessage = 0;
+ULONG_PTR gGdiplusToken = 0;
 HICON gTrayIcon = nullptr;
 bool gLaunchAtStartupEnabled = false;
 DWORD gLastOpenTick = 0;
@@ -266,7 +269,7 @@ void OpenNoteFile(HWND windowHandle) {
         return;
     }
 
-    // 文件不存在时给出提示，而不是让记事本弹一个“新建文件”的对话框。
+    // 文件不存在时给出提示，而不是让记事本弹一个"新建文件"的对话框。
     const DWORD attributes = GetFileAttributesW(kNoteFilePath);
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         MessageBoxW(windowHandle, kMissingFileMessage, kWindowTitle, MB_OK | MB_ICONWARNING);
@@ -291,118 +294,56 @@ void OpenNoteFile(HWND windowHandle) {
     }
 }
 
-int ScaleIconCoordinate(int value, int iconSize) {
-    return MulDiv(value, iconSize, kDesignIconSize);
-}
-
-// 在图标上画一张纸和几条横线，表示“笔记”。
-void DrawNoteGlyph(HDC deviceContext, int iconSize) {
-    HPEN glyphPen = CreatePen(PS_SOLID, iconSize >= 32 ? 2 : 1, RGB(255, 255, 255));
-    HBRUSH glyphBrush = CreateSolidBrush(RGB(255, 255, 255));
-    HGDIOBJ previousPen = SelectObject(deviceContext, glyphPen);
-    HGDIOBJ previousBrush = SelectObject(deviceContext, glyphBrush);
-
-    const int left = ScaleIconCoordinate(4, iconSize);
-    const int right = ScaleIconCoordinate(12, iconSize);
-    const int top = ScaleIconCoordinate(3, iconSize);
-    const int bottom = ScaleIconCoordinate(13, iconSize);
-    RoundRect(deviceContext, left, top, right, bottom, ScaleIconCoordinate(2, iconSize), ScaleIconCoordinate(2, iconSize));
-
-    SelectObject(deviceContext, previousPen);
-    SelectObject(deviceContext, previousBrush);
-    DeleteObject(glyphPen);
-    DeleteObject(glyphBrush);
-
-    // 纸上的横线用蓝色，和白色纸面形成对比。
-    HPEN linePen = CreatePen(PS_SOLID, 1, RGB(0, 120, 215));
-    previousPen = SelectObject(deviceContext, linePen);
-    const int lineLeft = ScaleIconCoordinate(6, iconSize);
-    const int lineRight = ScaleIconCoordinate(10, iconSize);
-    for (int index = 0; index < 3; ++index) {
-        const int y = ScaleIconCoordinate(6 + index * 3, iconSize);
-        MoveToEx(deviceContext, lineLeft, y, nullptr);
-        LineTo(deviceContext, lineRight, y);
-    }
-    SelectObject(deviceContext, previousPen);
-    DeleteObject(linePen);
-}
-
+// 用 32 位 ARGB 位图绘制托盘图标：背景完全透明，前景为红色文档图案。
 HICON CreateTrayIcon() {
-    int iconSize = GetSystemMetrics(SM_CXSMICON);
-    if (iconSize < kDesignIconSize) {
-        iconSize = kDesignIconSize;
+    const int iconSize = std::max(GetSystemMetrics(SM_CXSMICON), kDesignIconSize);
+    const Gdiplus::REAL size = static_cast<Gdiplus::REAL>(iconSize);
+
+    Gdiplus::Bitmap bitmap(iconSize, iconSize, PixelFormat32bppARGB);
+    Gdiplus::Graphics graphics(&bitmap);
+    graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+
+    // 文档主体是一张带右上折角的纸，按图标尺寸缩放并居中，四周留边距。
+    const Gdiplus::REAL margin = size * 0.12f;
+    const Gdiplus::REAL width = size - margin * 2.0f;
+    const Gdiplus::REAL height = width * 1.25f;
+    const Gdiplus::REAL fold = width * 0.32f;
+    const Gdiplus::REAL left = margin;
+    const Gdiplus::REAL top = (size - height) / 2.0f;
+    const Gdiplus::REAL right = left + width;
+    const Gdiplus::REAL bottom = top + height;
+
+    Gdiplus::GraphicsPath document;
+    document.AddLine(left, top, right - fold, top);
+    document.AddLine(right - fold, top, right, top + fold);
+    document.AddLine(right, top + fold, right, bottom);
+    document.AddLine(right, bottom, left, bottom);
+    document.CloseFigure();
+
+    Gdiplus::SolidBrush redBrush(Gdiplus::Color(255, 220, 53, 53));
+    graphics.FillPath(&redBrush, &document);
+
+    // 右上折角用更亮的红色表示翻起的纸背，和主体形成层次。
+    Gdiplus::SolidBrush foldBrush(Gdiplus::Color(255, 244, 135, 135));
+    Gdiplus::GraphicsPath corner;
+    corner.AddLine(right - fold, top, right, top + fold);
+    corner.AddLine(right, top + fold, right - fold, top + fold);
+    corner.CloseFigure();
+    graphics.FillPath(&foldBrush, &corner);
+
+    // 用透明色擦出文字横线，避免在浅色任务栏上出现白线。
+    graphics.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+    Gdiplus::Pen linePen(Gdiplus::Color(0, 0, 0, 0), std::max(1.0f, size * 0.05f));
+    const Gdiplus::REAL textLeft = left + width * 0.16f;
+    const Gdiplus::REAL textRight = right - width * 0.16f;
+    for (int index = 0; index < 3; ++index) {
+        const Gdiplus::REAL y = top + height * (0.5f + index * 0.14f);
+        graphics.DrawLine(&linePen, textLeft, y, textRight, y);
     }
 
-    HDC screenDc = GetDC(nullptr);
-    if (screenDc == nullptr) {
-        return nullptr;
-    }
-
-    HDC colorDc = CreateCompatibleDC(screenDc);
-    HDC maskDc = CreateCompatibleDC(screenDc);
-    HBITMAP colorBitmap = CreateCompatibleBitmap(screenDc, iconSize, iconSize);
-    HBITMAP maskBitmap = CreateBitmap(iconSize, iconSize, 1, 1, nullptr);
-    if (colorDc == nullptr || maskDc == nullptr || colorBitmap == nullptr || maskBitmap == nullptr) {
-        if (colorBitmap != nullptr) {
-            DeleteObject(colorBitmap);
-        }
-        if (maskBitmap != nullptr) {
-            DeleteObject(maskBitmap);
-        }
-        if (colorDc != nullptr) {
-            DeleteDC(colorDc);
-        }
-        if (maskDc != nullptr) {
-            DeleteDC(maskDc);
-        }
-        ReleaseDC(nullptr, screenDc);
-        return nullptr;
-    }
-
-    HGDIOBJ previousColorBitmap = SelectObject(colorDc, colorBitmap);
-    HGDIOBJ previousMaskBitmap = SelectObject(maskDc, maskBitmap);
-
-    RECT iconBounds{0, 0, iconSize, iconSize};
-    FillRect(colorDc, &iconBounds, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
-    PatBlt(maskDc, 0, 0, iconSize, iconSize, WHITENESS);
-
-    const int cornerRadius = ScaleIconCoordinate(6, iconSize);
-    HBRUSH tileBrush = CreateSolidBrush(RGB(0, 120, 215));
-    HPEN tilePen = CreatePen(PS_SOLID, 1, RGB(0, 90, 170));
-    HGDIOBJ previousTileBrush = SelectObject(colorDc, tileBrush);
-    HGDIOBJ previousTilePen = SelectObject(colorDc, tilePen);
-    RoundRect(colorDc, 0, 0, iconSize, iconSize, cornerRadius, cornerRadius);
-    SelectObject(colorDc, previousTileBrush);
-    SelectObject(colorDc, previousTilePen);
-    DeleteObject(tileBrush);
-    DeleteObject(tilePen);
-
-    HBRUSH maskBrush = CreateSolidBrush(RGB(0, 0, 0));
-    HPEN maskPen = CreatePen(PS_SOLID, 1, RGB(0, 0, 0));
-    HGDIOBJ previousMaskBrush = SelectObject(maskDc, maskBrush);
-    HGDIOBJ previousMaskPen = SelectObject(maskDc, maskPen);
-    RoundRect(maskDc, 0, 0, iconSize, iconSize, cornerRadius, cornerRadius);
-    SelectObject(maskDc, previousMaskBrush);
-    SelectObject(maskDc, previousMaskPen);
-    DeleteObject(maskBrush);
-    DeleteObject(maskPen);
-
-    DrawNoteGlyph(colorDc, iconSize);
-
-    ICONINFO iconInfo{};
-    iconInfo.fIcon = TRUE;
-    iconInfo.hbmColor = colorBitmap;
-    iconInfo.hbmMask = maskBitmap;
-    HICON iconHandle = CreateIconIndirect(&iconInfo);
-
-    SelectObject(colorDc, previousColorBitmap);
-    SelectObject(maskDc, previousMaskBitmap);
-    DeleteObject(colorBitmap);
-    DeleteObject(maskBitmap);
-    DeleteDC(colorDc);
-    DeleteDC(maskDc);
-    ReleaseDC(nullptr, screenDc);
-
+    HICON iconHandle = nullptr;
+    bitmap.GetHICON(&iconHandle);
     return iconHandle;
 }
 
@@ -574,6 +515,8 @@ int WINAPI wWinMain(HINSTANCE instanceHandle, HINSTANCE, PWSTR, int) {
     }
 
     const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    Gdiplus::GdiplusStartupInput gdiplusStartupInput;
+    GdiplusStartup(&gGdiplusToken, &gdiplusStartupInput, nullptr);
     gTaskbarCreatedMessage = RegisterWindowMessageW(L"TaskbarCreated");
 
     WNDCLASSEXW windowClass{};
@@ -584,6 +527,7 @@ int WINAPI wWinMain(HINSTANCE instanceHandle, HINSTANCE, PWSTR, int) {
     windowClass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
 
     if (RegisterClassExW(&windowClass) == 0) {
+        Gdiplus::GdiplusShutdown(gGdiplusToken);
         if (SUCCEEDED(comResult)) {
             CoUninitialize();
         }
@@ -606,6 +550,7 @@ int WINAPI wWinMain(HINSTANCE instanceHandle, HINSTANCE, PWSTR, int) {
         nullptr);
 
     if (windowHandle == nullptr) {
+        Gdiplus::GdiplusShutdown(gGdiplusToken);
         if (SUCCEEDED(comResult)) {
             CoUninitialize();
         }
@@ -619,6 +564,7 @@ int WINAPI wWinMain(HINSTANCE instanceHandle, HINSTANCE, PWSTR, int) {
         DispatchMessageW(&message);
     }
 
+    Gdiplus::GdiplusShutdown(gGdiplusToken);
     if (SUCCEEDED(comResult)) {
         CoUninitialize();
     }

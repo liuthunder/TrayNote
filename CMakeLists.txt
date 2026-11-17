@@ -27,6 +27,7 @@ target_link_libraries(TrayNote PRIVATE
     ole32
     uuid
     advapi32
+    gdiplus
 )
 
 add_custom_command(TARGET TrayNote POST_BUILD
