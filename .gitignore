@@ -13,3 +13,7 @@ cmake_install.cmake
 CMakeConfigureLog.yaml
 ZERO_CHECK.vcxproj*
 ALL_BUILD.vcxproj*
+
+# 发布产物（exe 不纳入版本管理，发布走 发布.ps1 复制到 D:\syn\tools）
+*.exe
+dist/
